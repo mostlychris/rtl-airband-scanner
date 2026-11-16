@@ -2433,7 +2433,7 @@ class RTLFMScanner:
                  skipped: set[str] | None = None,
                  ppm: int = 0, modulation: str = "fm",
                  device: str = "0", gain: str = "auto",
-                 samp_rate: int = 240000, scan_dwell: float = 0.25,
+                 samp_rate: int = 240000, scan_dwell: float = 0.15,
                  fir_taps: int = 127,
                  debug: bool = False,
                  on_event=None, on_audio=None):
