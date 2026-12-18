@@ -2249,9 +2249,9 @@ class _RtlSdr:
     rtlsdr_set_dithering and other symbols added in newer forks).
     """
 
-    def __init__(self, device_index: int = 0):
+    def __init__(self, device: str = "0"):
         import ctypes, ctypes.util
-        _RtlSdr._usb_reset(device_index)
+        _RtlSdr._usb_reset(device)
         lib = None
         for name in ("librtlsdr.so.0", "librtlsdr.so"):
             try:
@@ -2267,12 +2267,20 @@ class _RtlSdr:
             raise RuntimeError("librtlsdr not found — sudo apt install rtl-sdr")
         self._lib = lib
         self._dev = ctypes.c_void_p()
+        # Resolve after the reset: re-enumeration can reorder device indexes.
+        device_index = _RtlSdr._resolve_index(lib, device)
+        print(f"[Scanner] device '{device}' → index {device_index}")
         r = lib.rtlsdr_open(ctypes.byref(self._dev), device_index)
         if r != 0:
             raise RuntimeError(f"rtlsdr_open(index={device_index}) failed: {r}")
 
     @staticmethod
-    def _usb_reset(device_index: int) -> None:
+    def _is_index(device: str) -> bool:
+        # "0" or "1" is an index; zero-padded or long numbers are serials.
+        return device.isdigit() and len(device) <= 2 and str(int(device)) == device
+
+    @staticmethod
+    def _usb_reset(device: str) -> None:
         """Power-cycle the USB device to clear stale RTL2832U I2C/pipe state."""
         try:
             import glob, os, time
@@ -2290,13 +2298,20 @@ class _RtlSdr:
                 bus     = int(open(os.path.join(base, "busnum")).read())
                 devnum  = int(open(os.path.join(base, "devnum")).read())
                 sysname = os.path.basename(base)
-                devs.append((bus, devnum, sysname, base))
+                try:
+                    serial = open(os.path.join(base, "serial")).read().strip()
+                except OSError:
+                    serial = ""
+                devs.append((bus, devnum, sysname, base, serial))
             except Exception:
                 pass
         devs.sort()
-        if device_index >= len(devs):
-            return
-        bus, devnum, sysname, base = devs[device_index]
+        match = next((d for d in devs if d[4] == device), None)
+        if match is None:
+            if not _RtlSdr._is_index(device) or int(device) >= len(devs):
+                return
+            match = devs[int(device)]
+        bus, devnum, sysname, base, _ = match
 
         # Primary: deauthorize then reauthorize — software equivalent of unplug/replug.
         # This fully power-cycles the RTL2832U and clears stuck I2C state that
@@ -2324,16 +2339,18 @@ class _RtlSdr:
             print(f"[Scanner] USB reset failed ({sysname}): {e}")
 
     @staticmethod
-    def index_for_serial(lib_path_hint: str, serial: str) -> int:
+    def _resolve_index(lib, device: str) -> int:
         import ctypes
-        lib = ctypes.CDLL(lib_path_hint)
-        n = lib.rtlsdr_get_device_count()
-        for i in range(n):
+        serials = []
+        for i in range(lib.rtlsdr_get_device_count()):
             buf = ctypes.create_string_buffer(256)
             lib.rtlsdr_get_device_usb_strings(i, None, None, buf)
-            if buf.value.decode(errors="replace") == serial:
-                return i
-        raise RuntimeError(f"RTL-SDR with serial '{serial}' not found")
+            serials.append(buf.value.decode(errors="replace"))
+        if device in serials:
+            return serials.index(device)
+        if _RtlSdr._is_index(device):
+            return int(device)
+        raise RuntimeError(f"RTL-SDR with serial '{device}' not found (detected: {serials})")
 
     def set_sample_rate(self, rate: int):
         r = self._lib.rtlsdr_set_sample_rate(self._dev, int(rate))
@@ -2710,9 +2727,7 @@ class RTLFMScanner:
             thr = self.channel_squelch.get(fk, self.squelch_rms)
             print(f"[Scanner]   {fk} MHz  thr={thr}  ({20*np.log10(max(thr,1e-9)):.1f} dB)")
 
-        dev_index = int(self.device) if self.device.isdigit() else \
-                    _RtlSdr.index_for_serial("librtlsdr.so.0", self.device)
-        sdr = _RtlSdr(device_index=dev_index)
+        sdr = _RtlSdr(self.device)
         self._sdr_ref = sdr
 
         iq_q           = _q.Queue(maxsize=32)
