@@ -17,6 +17,7 @@ from scipy.signal import lfilter, firwin, butter, lfilter_zi, iirnotch
 from pathlib import Path
 from datetime import datetime
 from collections import deque
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request
 from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse, Response
 
@@ -3394,11 +3395,8 @@ def _state() -> dict:
 
 
 # ── FastAPI app ────────────────────────────────────────────────────────────────
-app = FastAPI()
-
-
-@app.on_event("startup")
-async def _startup():
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
     global _evq, _evloop
     _evloop = asyncio.get_running_loop()
     _evq    = asyncio.Queue()
@@ -3410,14 +3408,16 @@ async def _startup():
     scanner.start()
     print("Scanner started")
 
+    yield
 
-@app.on_event("shutdown")
-async def _shutdown():
     if _bcast_feeder:
         await asyncio.get_event_loop().run_in_executor(None, _bcast_feeder.stop)
     if scanner:
         await asyncio.get_event_loop().run_in_executor(
             None, lambda: scanner.stop_and_join(timeout=15.0))
+
+
+app = FastAPI(lifespan=_lifespan)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -4208,7 +4208,7 @@ def main():
         on_audio        = _audio_cb,
     )
 
-    # SIGTERM is handled by uvicorn (which fires @app.on_event("shutdown")).
+    # SIGTERM is handled by uvicorn (which runs the shutdown half of _lifespan).
     # SIGINT from a terminal would normally raise KeyboardInterrupt through uvicorn,
     # but install a handler anyway so interactive Ctrl-C also closes the device cleanly.
     def _sigint_handler(sig, frame):
